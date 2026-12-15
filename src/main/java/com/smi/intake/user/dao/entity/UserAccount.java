@@ -6,11 +6,12 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 
-import java.util.Objects;
 import java.util.UUID;
 
+/** Учётная запись клиента, reviewer или администратора. */
 @Entity
-@Getter @Setter
+@Getter
+@Setter
 @Table(name = "user_account")
 public class UserAccount {
 
@@ -36,14 +37,16 @@ public class UserAccount {
     @Column(name = "status")
     private UserStatus status;
 
+    /** Конструктор для JPA. */
     protected UserAccount() {
     }
 
+    /** Создаёт активную учётную запись. */
     public UserAccount(String email, String displayName, String passwordHash, UserRole role) {
-        this.email = Objects.requireNonNull(email);
-        this.displayName = Objects.requireNonNull(displayName);
+        this.email = email;
+        this.displayName = displayName;
         this.passwordHash = passwordHash;
-        this.role = Objects.requireNonNull(role);
+        this.role = role;
         this.status = UserStatus.ACTIVE;
     }
 }
