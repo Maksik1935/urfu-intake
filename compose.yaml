@@ -2,13 +2,13 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: smi_intake
-      POSTGRES_USER: smi
-      POSTGRES_PASSWORD: "${DB_PASSWORD:?Run sh scripts/demo.sh first}"
+      POSTGRES_DB: "${POSTGRES_DB:-smi_intake}"
+      POSTGRES_USER: "${POSTGRES_USER:-smi}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:?Run sh scripts/demo.sh first}}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "smi", "-d", "smi_intake"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 3s
       timeout: 3s
       retries: 20
@@ -21,14 +21,14 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: dev
-      DB_URL: jdbc:postgresql://db:5432/smi_intake
-      DB_USER: smi
-      DB_PASSWORD: "${DB_PASSWORD:?Run sh scripts/demo.sh first}"
+      DB_URL: "jdbc:postgresql://db:5432/${POSTGRES_DB:-smi_intake}"
+      DB_USER: "${POSTGRES_USER:-smi}"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:?Run sh scripts/demo.sh first}}"
       DEV_ADMIN_PASSWORD: "${DEV_ADMIN_PASSWORD:?Run sh scripts/demo.sh first}"
-      SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
+      SESSION_COOKIE_SECURE: "false"
       ATTACHMENTS_DIR: /app/data/attachments
     ports:
-      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8080}:8080"
+      - "80:8080"
     volumes:
       - attachments:/app/data/attachments
     healthcheck:

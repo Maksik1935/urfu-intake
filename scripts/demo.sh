@@ -20,11 +20,11 @@ if [ ! -e .env ] && [ ! -L .env ]; then
     temp_env=$(mktemp ./.env.XXXXXX)
     trap 'rm -f "$temp_env"' EXIT
     cat > "$temp_env" <<ENV
-DB_PASSWORD=$db_password
+POSTGRES_DB=smi_intake
+POSTGRES_USER=smi
+POSTGRES_PASSWORD=$db_password
+
 DEV_ADMIN_PASSWORD=$admin_password
-APP_BIND_ADDRESS=127.0.0.1
-APP_PORT=8080
-SESSION_COOKIE_SECURE=false
 ENV
     # Публикуем готовый файл без перезаписи, даже если скрипт запустили дважды.
     if ! ln "$temp_env" .env 2>/dev/null && [ ! -f .env ]; then
@@ -42,11 +42,12 @@ fi
 chmod 600 .env
 
 # Compose берёт значения из окружения раньше .env.
-unset DB_PASSWORD DEV_ADMIN_PASSWORD
+unset POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD DB_PASSWORD DEV_ADMIN_PASSWORD
 compose() {
     docker compose --env-file .env "$@"
 }
+printf '%s\n' 'Building and waiting for application...'
 compose up --build --wait --wait-timeout 120
-address=$(compose port app 8080)
+curl -fsS --noproxy '*' --max-time 5 http://127.0.0.1/ready >/dev/null
 admin_password=$(compose exec -T app printenv DEV_ADMIN_PASSWORD)
-printf '\nДемо: http://%s/\nEmail: admin@test.local\nПароль: %s\n' "$address" "$admin_password"
+printf '\nDemo is ready\nOpen: http://<SERVER_IP>/\nEmail: admin@test.local\nPassword: %s\n\n' "$admin_password"
