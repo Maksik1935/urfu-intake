@@ -4,7 +4,8 @@ services:
     environment:
       POSTGRES_DB: "${POSTGRES_DB:-smi_intake}"
       POSTGRES_USER: "${POSTGRES_USER:-smi}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:?Run sh scripts/demo.sh first}}"
+      # Older Compose versions evaluate the legacy fallback even when it is unused.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:-}}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +24,7 @@ services:
       SPRING_PROFILES_ACTIVE: dev
       DB_URL: "jdbc:postgresql://db:5432/${POSTGRES_DB:-smi_intake}"
       DB_USER: "${POSTGRES_USER:-smi}"
-      DB_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:?Run sh scripts/demo.sh first}}"
+      DB_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:-}}"
       DEV_ADMIN_PASSWORD: "${DEV_ADMIN_PASSWORD:?Run sh scripts/demo.sh first}"
       SESSION_COOKIE_SECURE: "false"
       ATTACHMENTS_DIR: /app/data/attachments
