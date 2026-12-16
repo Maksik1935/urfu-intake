@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Тесты с PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: intake_test
+          POSTGRES_USER: intake_test
+          POSTGRES_PASSWORD: intake_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U intake_test -d intake_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      INTAKE_TEST_DB_URL: jdbc:postgresql://localhost:5432/intake_test
+      INTAKE_TEST_DB_USER: intake_test
+      INTAKE_TEST_DB_PASSWORD: intake_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Запустить тесты
+        run: mvn -B -ntp verify
+      - name: Убедиться, что интеграционные тесты не пропущены
+        run: |
+          report=target/surefire-reports/TEST-com.smi.intake.SecureIntakePostgresTest.xml
+          grep -q '<testcase ' "$report"
+          if grep -q '<skipped' "$report"; then
+            echo '::error::Интеграционные тесты пропущены'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-reports
+          path: target/surefire-reports/
+          retention-days: 14
+
+  sast:
+    name: Анализ кода (Semgrep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SEMGREP_VERSION: 1.189.0
+      SEMGREP_RULES_COMMIT: 8e3789bcfc99d0a602e2a3537819476adeeca843
+      SEMGREP_ENABLE_VERSION_CHECK: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Установить Semgrep и правила
+        run: |
+          pipx install "semgrep==$SEMGREP_VERSION"
+          git init -q "$RUNNER_TEMP/rules"
+          git -C "$RUNNER_TEMP/rules" fetch -q --depth 1 https://github.com/semgrep/semgrep-rules "$SEMGREP_RULES_COMMIT"
+          git -C "$RUNNER_TEMP/rules" checkout -q FETCH_HEAD
+      - name: Собрать полный отчёт
+        run: |
+          rules="$RUNNER_TEMP/rules"
+          semgrep scan --metrics=off \
+            --config "$rules/java" --config "$rules/javascript" --config "$rules/dockerfile" \
+            --config "$rules/yaml/docker-compose" --config "$rules/yaml/github-actions" \
+            --json-output=semgrep.json .
+      - name: Заблокировать находки уровня ERROR
+        run: |
+          jq -r '.results[] | select(.extra.severity == "ERROR")
+            | "::error file=\(.path),line=\(.start.line)::\(.check_id | split(".") | last)"' semgrep.json
+          jq -e '[.results[] | select(.extra.severity == "ERROR")] | length == 0' semgrep.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: semgrep-report
+          path: semgrep.json
+          retention-days: 14
+
+  secrets:
+    name: Поиск секретов (Gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Установить Gitleaks
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA256  gitleaks.tar.gz" | sha256sum -c -
+          tar xzf gitleaks.tar.gz gitleaks
+      - name: Проверить историю ветки
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts=HEAD \
+            --report-format json --report-path gitleaks.json .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gitleaks-report
+          path: gitleaks.json
+          retention-days: 14
+
+  image:
+    name: Запуск по README и проверка образа (Trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: secure-intake
+      TRIVY_VERSION: 0.77.0
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Запустить стенд по README
+        # Пароль временного стенда не должен остаться в логе.
+        shell: bash
+        run: sh scripts/demo.sh | sed '/^Password:/d'
+      - name: Проверить ответы стенда
+        run: |
+          curl -fsS -o /dev/null http://127.0.0.1/
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/v1/admin/users)
+          echo "Анонимный запрос к API администратора: $code"
+          test "$code" = 401
+      - name: Установить Trivy
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  trivy.tar.gz" | sha256sum -c -
+          tar xzf trivy.tar.gz trivy
+      - name: Собрать полный отчёт и SBOM
+        run: |
+          "$RUNNER_TEMP/trivy" image --scanners vuln --format json --output trivy.json secure-intake-app
+          "$RUNNER_TEMP/trivy" image --format cyclonedx --output sbom.cdx.json secure-intake-app
+      - name: Заблокировать исправимые уязвимости HIGH и CRITICAL
+        run: |
+          "$RUNNER_TEMP/trivy" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile .trivyignore.yaml --exit-code 1 secure-intake-app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trivy-report-and-sbom
+          path: |
+            trivy.json
+            sbom.cdx.json
+          retention-days: 14
+      - name: Показать логи при сбое
+        if: failure()
+        run: docker compose --env-file .env logs --tail 100 || true
